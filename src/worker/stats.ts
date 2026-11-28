@@ -149,8 +149,14 @@ function paymentsFrom(ctx: Ctx, from = ctx.range.from, to = ctx.range.to) {
 const KPI_SQL = (where: string) => `
   SELECT COUNT(DISTINCT s.visitor_id) AS visitors, COUNT(*) AS sessions, COALESCE(SUM(s.pageviews), 0) AS pageviews,
          COALESCE(SUM(CASE WHEN s.pageviews <= 1 AND s.goals = 0 THEN 1 ELSE 0 END), 0) AS bounces,
-         COALESCE(AVG(s.duration), 0) AS avg_duration
-  FROM sessions s WHERE ${where}`;
+         COALESCE(AVG(s.duration), 0) AS avg_duration,
+         COALESCE(SUM(s.goals), 0) AS goals,
+         COALESCE(SUM(CASE WHEN s.goals > 0 THEN 1 ELSE 0 END), 0) AS goal_visits,
+         COUNT(DISTINCT CASE WHEN s.started_at - v.first_seen < 1800000 THEN s.visitor_id END) AS new_visitors
+  FROM sessions s LEFT JOIN visitors v ON v.site_id = s.site_id AND v.id = s.visitor_id WHERE ${where}`;
+
+/** Every visit, human or not (the Bot share tile ignores the Hide bots switch). */
+const BOT_SQL = (where: string) => `SELECT COUNT(*) AS all_sessions, COALESCE(SUM(s.human), 0) AS human_sessions FROM sessions s WHERE ${where}`;
 
 const REVENUE_SQL = (from: string) => `
   SELECT COALESCE(SUM(p.amount), 0) AS revenue,
@@ -164,6 +170,13 @@ interface KpiRow {
   pageviews: number;
   bounces: number;
   avg_duration: number;
+  goals: number;
+  goal_visits: number;
+  new_visitors: number;
+}
+interface BotRow {
+  all_sessions: number;
+  human_sessions: number;
 }
 interface RevRow {
   revenue: number;
@@ -195,7 +208,7 @@ function adSql(ctx: Ctx, bucket: string, from: number, to: number) {
   };
 }
 
-function kpis(k: KpiRow, r: RevRow, a: AdRow | undefined) {
+function kpis(k: KpiRow, r: RevRow, a: AdRow | undefined, b: BotRow) {
   const adActual = Math.round(a?.ad_actual ?? 0);
   const adEst = Math.round(a?.ad_est ?? 0);
   const revenue = r.revenue + adActual + adEst;
@@ -215,6 +228,14 @@ function kpis(k: KpiRow, r: RevRow, a: AdRow | undefined) {
     customers: r.customers,
     conversionRate: k.visitors ? r.customers / k.visitors : 0,
     revenuePerVisitor: k.visitors ? revenue / k.visitors : 0,
+    pagesPerVisit: k.sessions ? k.pageviews / k.sessions : 0,
+    newVisitors: k.new_visitors,
+    newShare: k.visitors ? k.new_visitors / k.visitors : 0,
+    goals: k.goals,
+    goalRate: k.sessions ? k.goal_visits / k.sessions : 0,
+    /** Ad money per 1,000 pageviews. */
+    adRpm: k.pageviews ? ((adActual + adEst) / k.pageviews) * 1000 : 0,
+    botShare: b.all_sessions ? (b.all_sessions - b.human_sessions) / b.all_sessions : 0,
   };
 }
 
@@ -234,8 +255,9 @@ export async function overview(ctx: Ctx) {
 
   // Bot share counts every visit, whatever the Hide bots switch says (filters still apply).
   const all = sessionsWhere({ ...ctx, humans: false });
+  const allPrev = sessionsWhere({ ...ctx, humans: false }, prevFrom, range.from);
 
-  const [k1, k0, r1, r0, online, ts, tr, a1, a0, tb] = await db.batch([
+  const [k1, k0, r1, r0, online, ts, tr, a1, a0, tb, b1, b0] = await db.batch([
     db.prepare(KPI_SQL(cur.sql)).bind(...cur.params),
     db.prepare(KPI_SQL(prev.sql)).bind(...prev.params),
     db.prepare(REVENUE_SQL(curPay.sql)).bind(...curPay.params),
@@ -268,6 +290,8 @@ export async function overview(ctx: Ctx) {
     db.prepare(adCur.sql).bind(...adCur.params),
     db.prepare(adPrev.sql).bind(...adPrev.params),
     db.prepare(`SELECT ${sb} AS b, COUNT(*) AS all_sessions, SUM(s.human) AS human_sessions FROM sessions s WHERE ${all.sql} GROUP BY b`).bind(...all.params),
+    db.prepare(BOT_SQL(all.sql)).bind(...all.params),
+    db.prepare(BOT_SQL(allPrev.sql)).bind(...allPrev.params),
   ]);
 
   const visitorsBy = new Map((ts.results as any[]).map((r) => [r.b, r]));
@@ -309,8 +333,8 @@ export async function overview(ctx: Ctx) {
     range,
     currency: site.currency,
     decimals: currencyDecimals(site.currency),
-    current: kpis(k1.results[0] as KpiRow, r1.results[0] as RevRow, adTotal),
-    previous: kpis(k0.results[0] as KpiRow, r0.results[0] as RevRow, a0.results[0] as AdRow | undefined),
+    current: kpis(k1.results[0] as KpiRow, r1.results[0] as RevRow, adTotal, b1.results[0] as BotRow),
+    previous: kpis(k0.results[0] as KpiRow, r0.results[0] as RevRow, a0.results[0] as AdRow | undefined, b0.results[0] as BotRow),
     online: (online.results[0] as { n5: number }).n5,
     online30: (online.results[0] as { n30: number }).n30,
     series,

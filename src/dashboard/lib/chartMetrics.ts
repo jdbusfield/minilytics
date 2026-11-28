@@ -40,6 +40,12 @@ export const CHART_METRICS: ChartMetric[] = [
   { key: 'botShare', label: 'Bot share', group: 'Quality', color: '#dc2626', unit: 'pct', invert: true, hint: 'Visits with no real mouse, touch or key input (ignores Hide bots)', num: (d) => d.allSessions - d.humanSessions, den: (d) => d.allSessions },
 ];
 
+/** Order of the tiles above the chart: the six that were always there first, then the rest. */
+export const TILE_ORDER = [
+  'visitors', 'revenue', 'conversionRate', 'revenuePerVisitor', 'bounceRate', 'avgDuration',
+  'sessions', 'pageviews', 'pagesPerVisit', 'newVisitors', 'newShare', 'goals', 'goalRate', 'adRpm', 'botShare',
+];
+
 export const METRIC_BY_KEY = Object.fromEntries(CHART_METRICS.map((m) => [m.key, m]));
 export const DEFAULT_CHART = ['visitors', 'revenue'];
 export const MAX_CHART = 5;

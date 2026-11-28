@@ -1,10 +1,9 @@
-import { useMemo, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceArea, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { Kpis, Overview } from '../lib/api';
-import { AVG_WINDOW, CHART_METRICS, MAX_CHART, METRIC_BY_KEY, fmtMetric, metricValues, type ChartMetric } from '../lib/chartMetrics';
+import { AVG_WINDOW, MAX_CHART, METRIC_BY_KEY, TILE_ORDER, fmtMetric, metricValues, type ChartMetric } from '../lib/chartMetrics';
 import { useDash } from '../lib/context';
-import { bucketLabel, fmtDuration, fmtNumber, fmtPct } from '../lib/format';
-import { Dropdown } from './Toolbar';
+import { bucketLabel, fmtNumber } from '../lib/format';
 
 function Change({ cur, prev, invert = false }: { cur: number; prev: number; invert?: boolean }) {
   if (!prev) return <span className="text-xs text-stone-400">—</span>;
@@ -22,8 +21,6 @@ function Change({ cur, prev, invert = false }: { cur: number; prev: number; inve
 const Dot = ({ color, off = false, round = false }: { color: string; off?: boolean; round?: boolean }) => (
   <span className={`inline-block h-2.5 w-2.5 shrink-0 ${round ? 'rounded-full' : 'rounded-sm'} ${off ? 'opacity-25' : ''}`} style={{ background: color }} />
 );
-
-const GROUPS = ['Traffic', 'Engagement', 'Money', 'Quality'] as const;
 
 /**
  * `slice` is the bar (or live box) the tables below are narrowed to; clicking it again clears it.
@@ -57,21 +54,34 @@ export function OverviewCard({
     } else if (chart.length < MAX_CHART) onChart([...chart, key]);
   };
 
-  const kpis: { key: keyof Kpis; label: string; value: string; invert?: boolean }[] = c
-    ? [
-        { key: 'visitors', label: 'Visitors', value: fmtNumber(c.visitors) },
-        { key: 'revenue', label: 'Revenue', value: money(c.revenue, true) },
-        { key: 'conversionRate', label: 'Conversion rate', value: fmtPct(c.conversionRate, c.conversionRate >= 0.1 ? 0 : 2) },
-        { key: 'revenuePerVisitor', label: 'Revenue/visitor', value: money(c.revenuePerVisitor) },
-        { key: 'bounceRate', label: 'Bounce rate', value: fmtPct(c.bounceRate), invert: true },
-        { key: 'avgDuration', label: 'Session time', value: fmtDuration(c.avgDuration) },
-      ]
-    : [];
+  const tiles = TILE_ORDER.map((k) => METRIC_BY_KEY[k]);
 
   const g = data?.range.granularity ?? 'day';
   const win = AVG_WINDOW[g] ?? AVG_WINDOW.day;
   const pick = (s: string) => onSlice(slice === s ? undefined : s);
   const picked = slice?.startsWith(`${g}:`) ? slice.slice(g.length + 1) : null;
+
+  const liveBoxes = (cls: string) =>
+    data &&
+    [
+      { label: 'Last 30 min', value: data.online30, slice: '30m' },
+      { label: 'Last 5 min', value: data.online, slice: '5m' },
+    ].map((o) => (
+      <button
+        key={o.label}
+        className={`w-[150px] shrink-0 border-l border-stone-100 px-4 py-3 text-left sm:px-5 sm:py-4 ${cls} ${
+          slice === o.slice ? 'bg-visitors/15 shadow-[inset_0_-3px_0_#7cb1ea]' : 'hover:bg-stone-50'
+        }`}
+        onClick={() => pick(o.slice)}
+        title={slice === o.slice ? 'Show the whole period below' : `Show only the ${o.label.toLowerCase()} in the tables below`}
+        aria-pressed={slice === o.slice}
+      >
+        <div className="flex items-center gap-1.5 whitespace-nowrap text-sm text-stone-500">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-green-500" /> {o.label}
+        </div>
+        <div className="mt-1 text-2xl font-semibold sm:text-[28px] leading-tight">{fmtNumber(o.value)}</div>
+      </button>
+    ));
 
   const metrics = chart.map((k) => METRIC_BY_KEY[k]);
   const lines = metrics.filter((m) => m.key !== 'revenue');
@@ -85,69 +95,62 @@ export function OverviewCard({
 
   return (
     <div className="card overflow-hidden">
-      <div className="grid grid-cols-2 border-b border-stone-100 sm:grid-cols-4 xl:grid-cols-8">
-        {kpis.map((k) => {
-          const m = METRIC_BY_KEY[k.key];
-          const on = chart.includes(k.key);
-          return (
-            <button
-              key={k.key}
-              className={`border-stone-100 px-4 py-3 text-left hover:bg-stone-50 sm:px-5 sm:py-4 xl:border-r ${on ? 'shadow-[inset_0_3px_0_var(--tile-color)]' : ''}`}
-              style={{ '--tile-color': m.color } as CSSProperties}
-              onClick={() => toggle(k.key)}
-              title={on ? 'Remove from the chart' : 'Add to the chart'}
-              aria-pressed={on}
-            >
-              <div className="flex items-center gap-1.5 text-sm text-stone-500">
-                <Dot color={m.color} off={!on} />
-                {k.label}
-              </div>
-              <div className="mt-1 text-2xl font-semibold sm:text-[28px] leading-tight tracking-tight">{k.value}</div>
-              {k.key === 'revenue' && c!.adRevenue > 0 && (
-                // Same colors as the bars: subscriptions, reported ads, estimated ads.
-                <div className="flex flex-wrap gap-x-2 text-xs text-stone-500">
-                  {[
-                    { cls: 'bg-revenue', v: c!.paymentRevenue, title: 'Subscriptions' },
-                    { cls: 'bg-ads', v: c!.adRevenue - c!.adEstimated, title: 'Ads (reported)' },
-                    { cls: 'bg-adsEst', v: c!.adEstimated, title: 'Ads (estimated)' },
-                  ]
-                    .filter((x) => x.v > 0)
-                    .map((x) => (
-                      <span key={x.cls} className="inline-flex items-center gap-1" title={x.title}>
-                        <span className={`h-2 w-2 rounded-sm ${x.cls}`} />
-                        {money(x.v, true)}
-                      </span>
-                    ))}
-                </div>
-              )}
-              <Change cur={c![k.key]} prev={p![k.key]} invert={k.invert} />
-            </button>
-          );
-        })}
-        {data &&
-          [
-            { label: 'Last 30 min', value: data.online30, cls: 'xl:border-r', slice: '30m' },
-            { label: 'Last 5 min', value: data.online, cls: '', slice: '5m' },
-          ].map((o) => (
-            <button
-              key={o.label}
-              className={`border-stone-100 px-4 py-3 text-left sm:px-5 sm:py-4 ${o.cls} ${
-                slice === o.slice ? 'bg-visitors/15 shadow-[inset_0_-3px_0_#7cb1ea]' : 'hover:bg-stone-50'
-              }`}
-              onClick={() => pick(o.slice)}
-              title={slice === o.slice ? 'Show the whole period below' : `Show only the ${o.label.toLowerCase()} in the tables below`}
-              aria-pressed={slice === o.slice}
-            >
-              <div className="flex items-center gap-1.5 text-sm text-stone-500">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-green-500" /> {o.label}
-              </div>
-              <div className="mt-1 text-2xl font-semibold sm:text-[28px] leading-tight">{fmtNumber(o.value)}</div>
-            </button>
-          ))}
-        {!data && <div className="col-span-full h-[98px] animate-pulse bg-stone-50" />}
+      {/* Every metric as a tile, in one row you move through with the arrows (or swipe). Click a tile to chart it. */}
+      <div className="flex border-b border-stone-100">
+        <Scroller dep={c ? 'ready' : 'loading'}>
+          {c ? (
+            tiles.map((m) => {
+              const on = chart.includes(m.key);
+              const cur = c[m.key as keyof Kpis];
+              return (
+                <button
+                  key={m.key}
+                  className={`w-[160px] shrink-0 snap-start border-r border-stone-100 px-4 py-3 text-left hover:bg-stone-50 sm:w-[184px] sm:px-5 sm:py-4 ${
+                    on ? 'shadow-[inset_0_3px_0_var(--tile-color)]' : ''
+                  }`}
+                  style={{ '--tile-color': m.color } as CSSProperties}
+                  onClick={() => toggle(m.key)}
+                  title={`${m.hint}. ${on ? 'Click to take it off the chart' : 'Click to put it on the chart'}`}
+                  aria-pressed={on}
+                >
+                  <div className="flex items-center gap-1.5 whitespace-nowrap text-sm text-stone-500">
+                    <Dot color={m.color} off={!on} round={m.key !== 'revenue' && m.key !== 'visitors'} />
+                    {m.label}
+                  </div>
+                  <div className="mt-1 text-2xl font-semibold sm:text-[28px] leading-tight tracking-tight">
+                    {m.key === 'revenue' ? money(c.revenue, true) : fmtMetric(m, cur, money)}
+                  </div>
+                  {m.key === 'revenue' && c.adRevenue > 0 && (
+                    // Same colors as the bars: subscriptions, reported ads, estimated ads.
+                    <div className="flex flex-wrap gap-x-2 text-xs text-stone-500">
+                      {[
+                        { cls: 'bg-revenue', v: c.paymentRevenue, title: 'Subscriptions' },
+                        { cls: 'bg-ads', v: c.adRevenue - c.adEstimated, title: 'Ads (reported)' },
+                        { cls: 'bg-adsEst', v: c.adEstimated, title: 'Ads (estimated)' },
+                      ]
+                        .filter((x) => x.v > 0)
+                        .map((x) => (
+                          <span key={x.cls} className="inline-flex items-center gap-1" title={x.title}>
+                            <span className={`h-2 w-2 rounded-sm ${x.cls}`} />
+                            {money(x.v, true)}
+                          </span>
+                        ))}
+                    </div>
+                  )}
+                  <Change cur={cur} prev={p![m.key as keyof Kpis]} invert={m.invert} />
+                </button>
+              );
+            })
+          ) : (
+            <div className="h-[98px] w-full animate-pulse bg-stone-50" />
+          )}
+          {/* Phones: the live boxes ride at the end of the row. Wider screens pin them on the right. */}
+          {liveBoxes('sm:hidden')}
+        </Scroller>
+        <div className="hidden shrink-0 sm:flex">{liveBoxes('')}</div>
       </div>
 
-      {/* What's on the chart: one chip per metric, a picker for the rest, and the rolling-average switch. */}
+      {/* What's on the chart: one chip per metric and the rolling-average switch. */}
       <div className="flex flex-wrap items-center gap-2 px-3 pt-4 sm:px-5">
         {metrics.map((m, i) => (
           <span key={m.key} className="flex items-center gap-1.5 rounded-lg border border-stone-200 py-0.5 pl-2 pr-0.5 text-sm">
@@ -161,38 +164,7 @@ export function OverviewCard({
             )}
           </span>
         ))}
-        <Dropdown button={<button className="rounded-lg px-2 py-0.5 text-sm text-stone-500 hover:bg-stone-100 hover:text-ink">+ Add metric</button>}>
-          {() => (
-            <div className="max-h-[420px] w-[280px] overflow-y-auto">
-              {GROUPS.map((grp) => (
-                <div key={grp}>
-                  <div className="px-3 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-stone-400">{grp}</div>
-                  {CHART_METRICS.filter((m) => m.group === grp).map((m) => {
-                    const on = chart.includes(m.key);
-                    const full = !on && chart.length >= MAX_CHART;
-                    return (
-                      <button
-                        key={m.key}
-                        className="flex w-full items-start gap-2.5 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-stone-100 disabled:opacity-40 disabled:hover:bg-transparent"
-                        onClick={() => toggle(m.key)}
-                        disabled={full || (on && chart.length === 1)}
-                        title={full ? `Up to ${MAX_CHART} at once: remove one first` : undefined}
-                      >
-                        <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'border-transparent text-white' : 'border-stone-300'}`} style={on ? { background: m.color } : undefined}>
-                          {on && '✓'}
-                        </span>
-                        <span>
-                          <span className={on ? 'font-medium text-ink' : 'text-stone-700'}>{m.label}</span>
-                          <span className="block text-xs text-stone-400">{m.hint}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </div>
-          )}
-        </Dropdown>
+        <span className="hidden text-xs text-stone-400 sm:inline">Click any tile above to put it on the chart</span>
         <button
           className={`ml-auto rounded-lg border px-2.5 py-0.5 text-sm ${avg ? 'border-stone-400 bg-stone-100 text-ink' : 'border-stone-200 text-stone-500 hover:bg-stone-50'}`}
           onClick={() => onAvg(!avg)}
@@ -338,6 +310,55 @@ function metricLine(m: ChartMetric) {
   );
 }
 
+/** A row that scrolls sideways, with an arrow on each side that has more to show. */
+function Scroller({ children, dep }: { children: ReactNode; dep: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edge, setEdge] = useState({ left: false, right: false });
+  const measure = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const next = { left: el.scrollLeft > 4, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4 };
+    setEdge((prev) => (prev.left === next.left && prev.right === next.right ? prev : next));
+  }, []);
+  useEffect(() => {
+    measure();
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure, dep]);
+  const go = (dir: number) => {
+    const el = ref.current;
+    if (el) el.scrollBy({ left: dir * Math.max(160, el.clientWidth - 120), behavior: 'smooth' });
+  };
+  const arrow = (dir: -1 | 1) => (
+    <div
+      className={`pointer-events-none absolute inset-y-0 flex items-center from-surface via-surface/90 to-transparent ${
+        dir < 0 ? 'left-0 bg-gradient-to-r pl-1.5 pr-8' : 'right-0 bg-gradient-to-l pl-8 pr-1.5'
+      }`}
+    >
+      <button
+        className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-stone-200 bg-surface text-stone-600 shadow-card hover:bg-stone-50 hover:text-ink"
+        onClick={() => go(dir)}
+        aria-label={dir < 0 ? 'Previous metrics' : 'More metrics'}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+          <path d={dir < 0 ? 'm15 18-6-6 6-6' : 'm9 18 6-6-6-6'} />
+        </svg>
+      </button>
+    </div>
+  );
+  return (
+    <div className="relative min-w-0 flex-1">
+      <div ref={ref} onScroll={measure} className="flex snap-x overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {children}
+      </div>
+      {edge.left && arrow(-1)}
+      {edge.right && arrow(1)}
+    </div>
+  );
+}
 function Row({ color, label, value, round = false }: { color: string; label: string; value: string; round?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-6 py-0.5">

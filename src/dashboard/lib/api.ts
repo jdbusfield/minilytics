@@ -51,6 +51,15 @@ export interface Kpis {
   customers: number;
   conversionRate: number;
   revenuePerVisitor: number;
+  pagesPerVisit: number;
+  newVisitors: number;
+  newShare: number;
+  goals: number;
+  goalRate: number;
+  /** Ad money per 1,000 pageviews. */
+  adRpm: number;
+  /** Share of visits with no real input, whatever the Hide bots switch says. */
+  botShare: number;
 }
 
 export interface Overview {
