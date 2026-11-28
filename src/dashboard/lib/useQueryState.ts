@@ -16,6 +16,8 @@ function read(): Query {
     filters,
     everyone: p.get('all') === '1',
     slice: p.get('slice') || undefined,
+    chart: p.get('chart') || undefined,
+    avg: p.get('avg') === '1',
   };
 }
 
@@ -45,6 +47,8 @@ export function useQueryState() {
       if (Object.keys(next.filters).length) p.set('filters', JSON.stringify(next.filters));
       if (next.everyone) p.set('all', '1');
       if (next.slice) p.set('slice', next.slice);
+      if (next.chart) p.set('chart', next.chart);
+      if (next.avg) p.set('avg', '1');
       window.history.replaceState(null, '', `${window.location.pathname}?${p}`);
       return next;
     });

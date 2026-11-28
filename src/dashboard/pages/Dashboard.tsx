@@ -7,6 +7,7 @@ import { Toolbar } from '../components/Toolbar';
 import { VisitorModal } from '../components/VisitorModal';
 import { qs, type Overview, type Site } from '../lib/api';
 import { DashContext, type Dash } from '../lib/context';
+import { DEFAULT_CHART, parseChart } from '../lib/chartMetrics';
 import { bucketLabel, fmtMoney } from '../lib/format';
 import { useApi } from '../lib/useApi';
 import { useQueryState } from '../lib/useQueryState';
@@ -114,7 +115,15 @@ export function Dashboard({ siteId }: { siteId: string }) {
         )}
 
         <div className="mt-5">
-          <OverviewCard data={overview} slice={q.slice} onSlice={(slice) => update({ slice })} />
+          <OverviewCard
+            data={overview}
+            slice={q.slice}
+            onSlice={(slice) => update({ slice })}
+            chart={parseChart(q.chart)}
+            onChart={(keys) => update({ chart: keys.join(',') === DEFAULT_CHART.join(',') ? undefined : keys.join(',') })}
+            avg={!!q.avg}
+            onAvg={(avg) => update({ avg })}
+          />
         </div>
 
         {q.slice && (

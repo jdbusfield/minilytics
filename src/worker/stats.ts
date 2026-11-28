@@ -232,7 +232,10 @@ export async function overview(ctx: Ctx) {
   const adCur = adSql(ctx, bucketSql('e.ts', range.granularity, ctx.offset), range.from, range.to);
   const adPrev = adSql(ctx, "''", prevFrom, range.from);
 
-  const [k1, k0, r1, r0, online, ts, tr, a1, a0] = await db.batch([
+  // Bot share counts every visit, whatever the Hide bots switch says (filters still apply).
+  const all = sessionsWhere({ ...ctx, humans: false });
+
+  const [k1, k0, r1, r0, online, ts, tr, a1, a0, tb] = await db.batch([
     db.prepare(KPI_SQL(cur.sql)).bind(...cur.params),
     db.prepare(KPI_SQL(prev.sql)).bind(...prev.params),
     db.prepare(REVENUE_SQL(curPay.sql)).bind(...curPay.params),
@@ -245,37 +248,62 @@ export async function overview(ctx: Ctx) {
       .bind(now - 5 * 60_000, site.id, now - LIVE_LOOKBACK, now - 30 * 60_000),
     db
       .prepare(
-        `SELECT ${sb} AS b, COUNT(DISTINCT s.visitor_id) AS visitors, COUNT(*) AS sessions, SUM(s.pageviews) AS pageviews
-         FROM sessions s WHERE ${cur.sql} GROUP BY b`,
+        // A visit counts as a new visitor's when it began within 30 minutes of the visitor's first hit.
+        `SELECT ${sb} AS b, COUNT(DISTINCT s.visitor_id) AS visitors, COUNT(*) AS sessions, SUM(s.pageviews) AS pageviews,
+                SUM(CASE WHEN s.pageviews <= 1 AND s.goals = 0 THEN 1 ELSE 0 END) AS bounces,
+                SUM(s.duration) AS duration, SUM(s.goals) AS goals,
+                SUM(CASE WHEN s.goals > 0 THEN 1 ELSE 0 END) AS goal_visits,
+                COUNT(DISTINCT CASE WHEN s.started_at - v.first_seen < 1800000 THEN s.visitor_id END) AS new_visitors
+         FROM sessions s LEFT JOIN visitors v ON v.site_id = s.site_id AND v.id = s.visitor_id
+         WHERE ${cur.sql} GROUP BY b`,
       )
       .bind(...cur.params),
     db
       .prepare(
-        `SELECT ${pb} AS b, SUM(p.amount) AS revenue, SUM(CASE WHEN p.kind = 'payment' THEN 1 ELSE 0 END) AS payments
+        `SELECT ${pb} AS b, SUM(p.amount) AS revenue, SUM(CASE WHEN p.kind = 'payment' THEN 1 ELSE 0 END) AS payments,
+                COUNT(DISTINCT CASE WHEN p.kind = 'payment' AND p.renewal = 0 THEN COALESCE(p.visitor_id, p.id) END) AS customers
          FROM ${curPay.sql} GROUP BY b`,
       )
       .bind(...curPay.params),
     db.prepare(adCur.sql).bind(...adCur.params),
     db.prepare(adPrev.sql).bind(...adPrev.params),
+    db.prepare(`SELECT ${sb} AS b, COUNT(*) AS all_sessions, SUM(s.human) AS human_sessions FROM sessions s WHERE ${all.sql} GROUP BY b`).bind(...all.params),
   ]);
 
   const visitorsBy = new Map((ts.results as any[]).map((r) => [r.b, r]));
   const revenueBy = new Map((tr.results as any[]).map((r) => [r.b, r]));
   const adBy = new Map((a1.results as (AdRow & { b: string })[]).map((r) => [r.b, r]));
+  const botsBy = new Map((tb.results as any[]).map((r) => [r.b, r]));
   const adTotal = (a1.results as AdRow[]).reduce<AdRow>(
     (t, r) => ({ ad_actual: (t.ad_actual ?? 0) + (r.ad_actual ?? 0), ad_est: (t.ad_est ?? 0) + (r.ad_est ?? 0) }),
     { ad_actual: 0, ad_est: 0 },
   );
   const labels = bucketLabels(range, ctx.offset);
-  const series = labels.map((b) => ({
-    bucket: b,
-    visitors: visitorsBy.get(b)?.visitors ?? 0,
-    pageviews: visitorsBy.get(b)?.pageviews ?? 0,
-    revenue: revenueBy.get(b)?.revenue ?? 0,
-    payments: revenueBy.get(b)?.payments ?? 0,
-    adActual: Math.round(adBy.get(b)?.ad_actual ?? 0),
-    adEst: Math.round(adBy.get(b)?.ad_est ?? 0),
-  }));
+  // Raw counts per bucket; the dashboard turns them into rates (bounce rate = bounces / sessions, ...)
+  // so it can also average them over several buckets.
+  const series = labels.map((b) => {
+    const v = visitorsBy.get(b);
+    const r = revenueBy.get(b);
+    const t = botsBy.get(b);
+    return {
+      bucket: b,
+      visitors: v?.visitors ?? 0,
+      pageviews: v?.pageviews ?? 0,
+      sessions: v?.sessions ?? 0,
+      bounces: v?.bounces ?? 0,
+      duration: v?.duration ?? 0,
+      goals: v?.goals ?? 0,
+      goalVisits: v?.goal_visits ?? 0,
+      newVisitors: v?.new_visitors ?? 0,
+      allSessions: t?.all_sessions ?? 0,
+      humanSessions: t?.human_sessions ?? 0,
+      revenue: r?.revenue ?? 0,
+      payments: r?.payments ?? 0,
+      customers: r?.customers ?? 0,
+      adActual: Math.round(adBy.get(b)?.ad_actual ?? 0),
+      adEst: Math.round(adBy.get(b)?.ad_est ?? 0),
+    };
+  });
 
   return {
     range,

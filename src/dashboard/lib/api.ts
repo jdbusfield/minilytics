@@ -64,7 +64,34 @@ export interface Overview {
   /** Visitors active in the last 30 minutes (what GA's realtime report shows). */
   online30: number;
   /** `revenue` is payments only here; ads are `adActual` (reported) and `adEst` (estimated). */
-  series: { bucket: string; visitors: number; pageviews: number; revenue: number; payments: number; adActual: number; adEst: number }[];
+  series: SeriesPoint[];
+}
+
+/** Raw counts per chart bucket; the chart works out rates from them. */
+export interface SeriesPoint {
+  bucket: string;
+  visitors: number;
+  pageviews: number;
+  /** Visits. */
+  sessions: number;
+  /** Visits with one page and no goal. */
+  bounces: number;
+  /** Total visit time in ms. */
+  duration: number;
+  goals: number;
+  /** Visits that completed at least one goal. */
+  goalVisits: number;
+  /** Visitors on their first visit. */
+  newVisitors: number;
+  /** Visits counted with the Hide bots switch ignored, and how many of them were human. */
+  allSessions: number;
+  humanSessions: number;
+  revenue: number;
+  payments: number;
+  /** New (non-renewal) paying customers. */
+  customers: number;
+  adActual: number;
+  adEst: number;
 }
 
 export interface BreakdownRow {
@@ -88,6 +115,10 @@ export interface Query {
   everyone?: boolean;
   /** A clicked chart bar ("hour:2026-11-13T14:00") or live box ("30m", "5m"): narrows the tables, not the chart. */
   slice?: string;
+  /** Metrics drawn on the chart, comma separated (chart-only: never sent to the API). */
+  chart?: string;
+  /** Draw the chart's lines as a rolling average (chart-only). */
+  avg?: boolean;
 }
 
 export function qs(q: Query, extra: Record<string, string | number> = {}) {
