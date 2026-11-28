@@ -4,7 +4,7 @@ import { classify } from '../src/shared/sources';
 import { adSourceName, computeAdRates } from '../src/worker/ads';
 import { belongsTo, normalizePath } from '../src/worker/collect';
 import { verifyStandardWebhook } from '../src/worker/lib/crypto';
-import { bucketLabels, resolveRange, resolveSlice, startOfDay, tzOffset } from '../src/worker/lib/time';
+import { bucketLabels, offsetAt, offsetSegments, resolveRange, resolveSlice, startOfDay, tzOffset } from '../src/worker/lib/time';
 import { isBot, parseUA } from '../src/worker/lib/ua';
 
 describe('classify', () => {
@@ -171,5 +171,26 @@ describe('ad rates', () => {
     expect(['Google Search', 'Direct', 'Reddit', 'Bing', 'ChatGPT', 'Other', 'Esp'].map(adSourceName)).toEqual([
       'Google', 'Direct/None', 'Reddit', 'Bing', 'ChatGPT', '', '',
     ]);
+  });
+});
+
+describe('clock changes', () => {
+  // Last 30 days on Nov 28 2026 in Los Angeles: starts in PDT, clocks go back Nov 1.
+  const range = { from: Date.UTC(2026, 9, 30, 7), to: Date.UTC(2026, 10, 28, 19, 18), granularity: 'day' as const };
+  const tz = 'America/Los_Angeles';
+
+  it('splits the offset at the change', () => {
+    const o = offsetSegments(tz, range.from, range.to);
+    expect(Array.isArray(o)).toBe(true);
+    expect(offsetAt(o, Date.UTC(2026, 10, 1, 8, 59))).toBe(-7 * 3_600_000);
+    expect(offsetAt(o, Date.UTC(2026, 10, 1, 9, 0))).toBe(-8 * 3_600_000);
+    expect(offsetSegments(tz, Date.UTC(2026, 10, 10), Date.UTC(2026, 10, 20))).toBe(-8 * 3_600_000);
+  });
+
+  it('labels exactly Oct 30 to Nov 28, with no stray Oct 29', () => {
+    const labels = bucketLabels(range, offsetSegments(tz, range.from, range.to));
+    expect(labels[0]).toBe('2026-10-30');
+    expect(labels.at(-1)).toBe('2026-11-28');
+    expect(labels).toHaveLength(30);
   });
 });

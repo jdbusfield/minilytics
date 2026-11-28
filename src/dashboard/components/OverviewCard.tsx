@@ -5,7 +5,13 @@ import { AVG_WINDOW, MAX_CHART, METRIC_BY_KEY, TILE_ORDER, fmtMetric, metricValu
 import { useDash } from '../lib/context';
 import { bucketLabel, fmtNumber } from '../lib/format';
 
-function Change({ cur, prev, invert = false }: { cur: number; prev: number; invert?: boolean }) {
+function Change({ cur, prev, invert = false, partial = false }: { cur: number; prev: number; invert?: boolean; partial?: boolean }) {
+  if (partial)
+    return (
+      <span className="text-xs text-stone-400" title="Tracking started partway through the previous period, so there's no fair comparison yet">
+        — no full earlier period
+      </span>
+    );
   if (!prev) return <span className="text-xs text-stone-400">—</span>;
   const pct = (cur - prev) / prev;
   if (!Number.isFinite(pct)) return null;
@@ -137,7 +143,7 @@ export function OverviewCard({
                         ))}
                     </div>
                   )}
-                  <Change cur={cur} prev={p![m.key as keyof Kpis]} invert={m.invert} />
+                  <Change cur={cur} prev={p![m.key as keyof Kpis]} invert={m.invert} partial={data?.previousPartial} />
                 </button>
               );
             })

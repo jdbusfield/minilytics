@@ -105,9 +105,57 @@ export function resolveRange(
   return { from, to, granularity };
 }
 
+/**
+ * The site's UTC offset across a range: one number, or pieces split at each clock change
+ * (each piece runs up to `until`, exclusive). A single offset for a range that crosses a clock
+ * change files the hour around midnight under the wrong day, so a period that starts before
+ * the change grows a stray almost-empty first day.
+ */
+export type Offset = number | { until: number; off: number }[];
+
+export function offsetSegments(tz: string, from: number, to: number): Offset {
+  const segs: { until: number; off: number }[] = [];
+  let cur = tzOffset(tz, from);
+  let prev = from;
+  for (let t = from + DAY; ; t += DAY) {
+    const at = Math.min(t, to);
+    const o = tzOffset(tz, at);
+    if (o !== cur) {
+      // The change is somewhere in (prev, at]: find the first whole minute on the new offset.
+      let lo = Math.floor(prev / 60_000);
+      let hi = Math.ceil(at / 60_000);
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (tzOffset(tz, mid * 60_000) === cur) lo = mid;
+        else hi = mid;
+      }
+      segs.push({ until: hi * 60_000, off: cur });
+      cur = o;
+    }
+    prev = at;
+    if (at >= to) break;
+  }
+  if (!segs.length) return cur;
+  segs.push({ until: Number.MAX_SAFE_INTEGER, off: cur });
+  return segs;
+}
+
+export function offsetAt(o: Offset, at: number): number {
+  return typeof o === 'number' ? o : o.find((s) => at < s.until)!.off;
+}
+
+function offsetExpr(col: string, o: Offset): string {
+  if (typeof o === 'number') return String(Math.trunc(o));
+  const last = o[o.length - 1];
+  return `(CASE ${o
+    .slice(0, -1)
+    .map((s) => `WHEN ${col} < ${s.until} THEN ${Math.trunc(s.off)}`)
+    .join(' ')} ELSE ${Math.trunc(last.off)} END)`;
+}
+
 /** SQLite expression that turns a ms timestamp column into a bucket label in site time. */
-export function bucketSql(col: string, g: Granularity, offsetMs: number): string {
-  const t = `((${col} + ${Math.trunc(offsetMs)}) / 1000)`;
+export function bucketSql(col: string, g: Granularity, offset: Offset): string {
+  const t = `((${col} + ${offsetExpr(col, offset)}) / 1000)`;
   switch (g) {
     case 'hour':
       return `strftime('%Y-%m-%dT%H:00', ${t}, 'unixepoch')`;
@@ -121,12 +169,13 @@ export function bucketSql(col: string, g: Granularity, offsetMs: number): string
 }
 
 /** Every bucket label in the range, so the chart has no gaps. Mirrors bucketSql. */
-export function bucketLabels(range: Range, offsetMs: number): string[] {
+export function bucketLabels(range: Range, offset: Offset): string[] {
   const labels: string[] = [];
   const seen = new Set<string>();
-  const step = range.granularity === 'hour' ? HOUR : DAY;
-  for (let t = range.from; t < range.to; t += step) {
-    const d = new Date(t + offsetMs);
+  // Hour steps whatever the granularity: a 24-hour step drifts off local midnight after a clock change
+  // and can skip the last day.
+  for (let t = range.from; t < range.to; t += HOUR) {
+    const d = new Date(t + offsetAt(offset, t));
     let label: string;
     const iso = d.toISOString();
     if (range.granularity === 'hour') label = iso.slice(0, 13) + ':00';

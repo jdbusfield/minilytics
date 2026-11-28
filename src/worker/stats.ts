@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { AppEnv, Site } from './env';
-import { bucketLabels, bucketSql, resolveRange, resolveSlice, tzOffset, type Range } from './lib/time';
+import { bucketLabels, bucketSql, offsetSegments, resolveRange, resolveSlice, startOfDay, type Offset, type Range } from './lib/time';
 import { AD_RATE, AD_RATE_JOINS } from './ads';
 import { currencyDecimals } from './payments';
 import { ensureVisitorTraits, visitorTraitsTable } from './traits';
@@ -86,7 +86,7 @@ interface Ctx {
   filters: Filters;
   /** Count only visits with real mouse, touch or key input. Payments ignore this: the money is real either way. */
   humans: boolean;
-  offset: number;
+  offset: Offset;
   /** A live-box slice ("last 30 min"): count visits seen in the window, not only those that started in it. */
   active: boolean;
 }
@@ -111,7 +111,7 @@ export function makeCtx(c: Context<AppEnv>, opts: { slice?: boolean } = {}): Ctx
     range,
     filters: parseFilters(q.filters, site.domain),
     humans: q.humans === '1',
-    offset: tzOffset(site.timezone, period.to),
+    offset: offsetSegments(site.timezone, period.from - (period.to - period.from), period.to),
     active: slice?.active ?? false,
   };
 }
@@ -337,6 +337,8 @@ export async function overview(ctx: Ctx) {
     previous: kpis(k0.results[0] as KpiRow, r0.results[0] as RevRow, a0.results[0] as AdRow | undefined, b0.results[0] as BotRow),
     online: (online.results[0] as { n5: number }).n5,
     online30: (online.results[0] as { n30: number }).n30,
+    /** The comparison period starts before tracking did, so its totals (and the % changes) are incomplete. */
+    previousPartial: prevFrom < startOfDay(site.created_at, site.timezone),
     series,
   };
 }

@@ -72,6 +72,8 @@ export interface Overview {
   online: number;
   /** Visitors active in the last 30 minutes (what GA's realtime report shows). */
   online30: number;
+  /** The comparison period starts before tracking did, so % changes would mislead. */
+  previousPartial?: boolean;
   /** `revenue` is payments only here; ads are `adActual` (reported) and `adEst` (estimated). */
   series: SeriesPoint[];
 }
