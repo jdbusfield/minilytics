@@ -20,12 +20,44 @@ interface Payload {
   p?: Record<string, unknown>;
   d?: number;
   h?: number;
+  /** data-path-params: the query params that name a page of their own (`tab,view`), comma separated. */
+  k?: string;
+  /** 1 when the site says this page showed no ads (window.minilyticsAdFree); see ads.ts NO_ADS_PROPS. */
+  na?: number;
 }
 
 const clip = (s: unknown, n = 255): string | null =>
   typeof s === 'string' && s.trim() ? s.trim().slice(0, n) : null;
 
 const isId = (s: unknown): s is string => typeof s === 'string' && /^[\w-]{8,64}$/.test(s);
+
+/**
+ * A pageview's props when the site said the page showed no ads (the tracker's `na`). The ad revenue SQL compares the
+ * whole string (ads.ts AD_SHOWN), so it never has to parse JSON.
+ */
+export const NO_ADS_PROPS = '{"ads":0}';
+
+/** At most this many params from data-path-params, so a page can't spread one view over endless rows. */
+const MAX_PATH_PARAMS = 8;
+const PARAM_NAME = /^[\w-]{1,32}$/;
+
+/**
+ * The page a pageview is recorded under: the path, plus the query params the site named in data-path-params
+ * (in that order, empty ones left out). A single-page app that keeps its tabs in the link
+ * (`/leagues/fun/123?tab=roster`) then shows each tab as a page of its own instead of the bare path again and again.
+ */
+export function pagePath(url: URL, params?: unknown): string {
+  const path = normalizePath(url.pathname);
+  if (typeof params !== 'string' || !params) return path;
+  const names = params.split(',').map((n) => n.trim()).filter((n) => PARAM_NAME.test(n)).slice(0, MAX_PATH_PARAMS);
+  const kept = new URLSearchParams();
+  for (const n of names) {
+    const v = url.searchParams.get(n);
+    if (v && !kept.has(n)) kept.set(n, v.slice(0, 64));
+  }
+  const q = kept.toString();
+  return q ? `${path}?${q}`.slice(0, 500) : path;
+}
 
 export function normalizePath(pathname: string): string {
   let p = pathname || '/';
@@ -112,7 +144,7 @@ export async function ingest(
   geo: Geo,
   now: number,
 ) {
-  const path = normalizePath(url.pathname);
+  const path = pagePath(url, body.k);
   const { t, vid, sid } = body;
 
   if (t === 'ping') {
@@ -180,7 +212,7 @@ export async function ingest(
           .bind(path, now, site.id, sid),
       );
     }
-    stmts.push(insertEvent(db, site.id, sid, vid, now, 'pageview', null, path, null));
+    stmts.push(insertEvent(db, site.id, sid, vid, now, 'pageview', null, path, body.na === 1 ? NO_ADS_PROPS : null));
     stmts.push(...claimPayment(db, site.id, vid, url, now));
   } else if (t === 'goal') {
     const name = clip(body.n, 64);

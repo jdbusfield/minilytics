@@ -100,7 +100,10 @@ At 5–10k visitors a month you'll use a few percent of this. If you outgrow it,
   - Optional `plan` (e.g. `'pro'` or `'free'`) shows a badge and a Users tab filter; optional `url` (a link to that user in
     your own admin, on your site's domain) adds an "Open in admin" link to the visitor profile.
 - **Ignore your own visits:** open `https://yoursite.com/?ml_ignore=true` once per browser, or call `window.minilytics('ignore')` when your app knows it's you (e.g. an admin signs in). The call also removes the visit already counted in that tab
-- **Single-page apps** (Next.js, React Router…) are handled automatically
+- **Single-page apps** (Next.js, React Router…) are handled automatically. If the app keeps its tabs in the query
+  (`/league/12?tab=roster`), name those params on the script tag, `data-path-params="tab,view"`: each tab is then its
+  own page (`/league/12?tab=roster`), other params stay out of the path, and a change to only those other params is
+  not a new pageview
 - **Site sections:** to split a site (FanRanked's Baseball / Football switch), list its sections in `src/shared/sections.ts`
 - **Subdomains:** `app.yoursite.com` and `yoursite.com` share the same visitor, because the cookie is set on the root domain
 
@@ -167,6 +170,10 @@ traffic source earns (a Reddit visitor can be worth a fraction of a direct one o
 exactly what the network paid and shows up on sources, pages and visitors. Days the network hasn't reported yet (today,
 usually yesterday too) are estimated from the last 28 reported days and shown as estimated on the chart. Source names
 are matched to Minilytics's ("Google Search" counts as Google); sources it can't match share one rate.
+
+Pages without ads: define `window.minilyticsAdFree = (path) => true` for a page (path plus query) that shows no ads,
+or for a visitor who never sees them (a paying member). Those pageviews are worth nothing, get no share of a
+reported day and stay out of the rates, so turning ads off on part of the site moves the estimate the same day.
 
 ## Accuracy notes
 

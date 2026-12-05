@@ -9,6 +9,10 @@
   var endpoint = script.getAttribute('data-api') || new URL(script.src).origin + '/api/event';
   var allowLocal = script.hasAttribute('data-allow-localhost');
   var cookieDomain = script.getAttribute('data-domain');
+  // Query params that name a page of their own, e.g. data-path-params="tab,view" for an app that keeps its
+  // tabs in the link: /app?tab=billing is then its own page, and a change to any other param is not a pageview.
+  var pathParams = (script.getAttribute('data-path-params') || '').split(',')
+    .map(function (n) { return n.trim(); }).filter(Boolean);
   var VID = 'ml_vid', SID = 'ml_sid', YEAR = 31536000, SESSION = 1800;
 
   var queued = (w.minilytics && w.minilytics.q) || [];
@@ -86,6 +90,7 @@
     if (stopped) return;
     var id = ids();
     var body = { w: siteId, t: type, u: cleanUrl(loc.href), vid: id.vid, sid: id.sid, sw: w.screen ? screen.width : 0 };
+    if (pathParams.length) body.k = pathParams.join(',');
     for (var k in extra) if (extra[k] !== undefined) body[k] = extra[k];
     var json = JSON.stringify(body);
     // text/plain keeps this a "simple" request: no CORS preflight, works with sendBeacon.
@@ -132,13 +137,30 @@
 
   // ---- pageviews (including single-page-app navigation)
   var lastPage = null, firstView = true;
+  function pageKey() {
+    if (!pathParams.length) return loc.pathname + loc.search;
+    var q = '';
+    try {
+      var sp = new URLSearchParams(loc.search);
+      for (var i = 0; i < pathParams.length; i++) {
+        var v = sp.get(pathParams[i]);
+        if (v) q += '&' + pathParams[i] + '=' + v;
+      }
+    } catch (e) { return loc.pathname + loc.search; }
+    return loc.pathname + q;
+  }
+  // The site can say a page showed no ads, so ad revenue isn't estimated for it: define
+  // window.minilyticsAdFree = function (path) { return true when /path?query carries no ads }.
+  function adFree() {
+    try { return typeof w.minilyticsAdFree === 'function' && w.minilyticsAdFree(loc.pathname + loc.search) === true; } catch (e) { return false; }
+  }
   function pageview() {
-    var page = loc.pathname + loc.search;
+    var page = pageKey();
     if (page === lastPage) return;
     if (lastPage !== null) flushTime(false);
     lastPage = page;
     pings = 0;
-    send('pageview', { r: firstView ? d.referrer : '' });
+    send('pageview', { r: firstView ? d.referrer : '', na: adFree() ? 1 : undefined });
     firstView = false;
   }
   var hist = w.history;
