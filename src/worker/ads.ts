@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { AppEnv, Site } from './env';
-import { normalizePath } from './collect';
+import { NO_ADS_PROPS, normalizePath } from './collect';
 import { bucketSql, tzOffset } from './lib/time';
 import { currencyDecimals, siteFromApiKey } from './payments';
 import { findKnownSource } from '../shared/sources';
@@ -12,6 +12,9 @@ import { findKnownSource } from '../shared/sources';
 // reported days: a Reddit visitor can be worth a fraction of a direct one on the same page. Rates are
 // per human pageview *as Minilytics counts them*, so the gap between the ad network's pageview count
 // and ours is already priced in.
+// A pageview the site marked ad-free (window.minilyticsAdFree: a page with its ads off, a paying member,
+// an app view) is worth nothing and stays out of the rates, so turning ads off on a section moves today's
+// estimate at once instead of after 28 days of zeros.
 
 /** Most recent reported days used to work out the rates. */
 const RATE_DAYS = 28;
@@ -110,13 +113,25 @@ export function computeAdRates(
 const humanViews = (joins = '') => `events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id ${joins}
   WHERE e.site_id = ? AND e.type = 'pageview' AND s.human = 1`;
 
+/** A pageview that could have shown ads (the site did not mark it ad-free); on events `e`. */
+export const AD_SHOWN = `COALESCE(e.props, '') <> '${NO_ADS_PROPS}'`;
+
+/**
+ * A pageview's page as the ad network knows it: its path without the params data-path-params keeps
+ * (`/leagues/fun/1?tab=roster` is `/leagues/fun/1`), since the network reports paths alone. On events `e`.
+ */
+export const AD_PATH = `CASE WHEN instr(e.path, '?') > 0 THEN substr(e.path, 1, instr(e.path, '?') - 1) ELSE e.path END`;
+
 /** Tables for AD_RATE, on events `e` joined to sessions `s`. */
 export const AD_RATE_JOINS = `JOIN ad_rates w ON w.site_id = e.site_id AND w.path = '*'
-  LEFT JOIN ad_rates r ON r.site_id = e.site_id AND r.path = e.path
+  LEFT JOIN ad_rates r ON r.site_id = e.site_id AND r.path = ${AD_PATH}
   LEFT JOIN ad_rates m ON m.site_id = e.site_id AND m.path = '${SOURCE_KEY}' || s.source
   LEFT JOIN ad_rates o ON o.site_id = e.site_id AND o.path = '${SOURCE_KEY}'`;
-/** Each pageview's ad rate: its page's (else the base one) x its source's factor (else the rest's, else 1). */
-export const AD_RATE = 'COALESCE(r.rate, w.rate) * COALESCE(m.rate, o.rate, 1)';
+/**
+ * Each pageview's ad rate: its page's (else the base one) x its source's factor (else the rest's, else 1),
+ * or 0 when the page showed no ads.
+ */
+export const AD_RATE = `CASE WHEN ${AD_SHOWN} THEN COALESCE(r.rate, w.rate) * COALESCE(m.rate, o.rate, 1) ELSE 0 END`;
 
 /**
  * Added after the first ad revenue release; created on use so existing installs need no migration
@@ -158,8 +173,8 @@ export async function recomputeAdRates(db: D1Database, site: Site): Promise<numb
     const [views, pages, pageDays, sources, sourceDays] = await db.batch([
       db
         .prepare(
-          `SELECT ${day} AS day, e.path AS path, s.source AS source, COUNT(*) AS n
-           FROM ${humanViews()} AND e.ts >= ? AND ${day} ${inWindow} GROUP BY 1, 2, 3`,
+          `SELECT ${day} AS day, ${AD_PATH} AS path, s.source AS source, COUNT(*) AS n
+           FROM ${humanViews()} AND ${AD_SHOWN} AND e.ts >= ? AND ${day} ${inWindow} GROUP BY 1, 2, 3`,
         )
         .bind(site.id, dayStart(from, offset), site.id, firstFullDay),
       db.prepare(`SELECT path AS k, SUM(earnings) AS e FROM ad_pages WHERE site_id = ? AND day ${inWindow} GROUP BY path`).bind(site.id, site.id, firstFullDay),

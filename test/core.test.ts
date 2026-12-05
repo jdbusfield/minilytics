@@ -1,8 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { classify } from '../src/shared/sources';
-import { adSourceName, computeAdRates } from '../src/worker/ads';
-import { belongsTo, normalizePath } from '../src/worker/collect';
+import { AD_RATE, AD_RATE_JOINS, adSourceName, computeAdRates } from '../src/worker/ads';
+import { belongsTo, NO_ADS_PROPS, normalizePath, pagePath } from '../src/worker/collect';
 import { verifyStandardWebhook } from '../src/worker/lib/crypto';
 import { bucketLabels, offsetAt, offsetSegments, resolveRange, resolveSlice, startOfDay, tzOffset } from '../src/worker/lib/time';
 import { isBot, parseUA } from '../src/worker/lib/ua';
@@ -57,6 +57,15 @@ describe('domains and paths', () => {
     expect(normalizePath('/pricing/')).toBe('/pricing');
     expect(normalizePath('/')).toBe('/');
     expect(normalizePath('/caf%C3%A9')).toBe('/café');
+  });
+  it('keeps only the query params the site named, in its order', () => {
+    const u = new URL('https://fanranked.com/leagues/fun/2600118/?day=2026-12-05&view=waivers&tab=league&step=x');
+    expect(pagePath(u, 'tab,view')).toBe('/leagues/fun/2600118?tab=league&view=waivers');
+    expect(pagePath(u, ' tab , hv ')).toBe('/leagues/fun/2600118?tab=league');
+    expect(pagePath(u, 'hv')).toBe('/leagues/fun/2600118');
+    expect(pagePath(u)).toBe('/leagues/fun/2600118');
+    expect(pagePath(u, 'bad name,tab')).toBe('/leagues/fun/2600118?tab=league');
+    expect(pagePath(new URL('https://x.dev/a?tab=r%26d'), 'tab')).toBe('/a?tab=r%26d');
   });
 });
 
@@ -130,6 +139,30 @@ describe('Standard Webhooks (Dodo)', () => {
   it('rejects tampering and stale timestamps', async () => {
     expect(await verifyStandardWebhook(secret, { id: 'msg_1', timestamp: ts, signature: `v1,${sig}` }, body + ' ')).toBe(false);
     expect(await verifyStandardWebhook(secret, { id: 'msg_1', timestamp: String(Number(ts) - 3600), signature: `v1,${sig}` }, body)).toBe(false);
+  });
+});
+
+describe('ad rate SQL', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE events (site_id TEXT, session_id TEXT, path TEXT, type TEXT, props TEXT);
+    CREATE TABLE sessions (site_id TEXT, id TEXT, source TEXT);
+    CREATE TABLE ad_rates (site_id TEXT, path TEXT, rate REAL);
+    INSERT INTO sessions VALUES ('s', 'v', 'Google');
+    INSERT INTO ad_rates VALUES ('s', '*', 1), ('s', '/leagues/fun/1', 3), ('s', 'source:Google', 2);`);
+  const rateOf = (path: string, props: string | null) => {
+    db.exec('DELETE FROM events');
+    db.prepare(`INSERT INTO events VALUES ('s', 'v', ?, 'pageview', ?)`).run(path, props);
+    return (db.prepare(`SELECT ${AD_RATE} AS r FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id ${AD_RATE_JOINS}`).get() as { r: number }).r;
+  };
+  it('prices a tab by its page and source', () => {
+    expect(rateOf('/leagues/fun/1?tab=roster', null)).toBe(6);
+    expect(rateOf('/leagues/fun/1', null)).toBe(6);
+    expect(rateOf('/other', null)).toBe(2);
+  });
+  it('gives a pageview the site marked ad-free nothing', () => {
+    expect(rateOf('/leagues/fun/1?tab=roster', NO_ADS_PROPS)).toBe(0);
+    expect(rateOf('/other', NO_ADS_PROPS)).toBe(0);
   });
 });
 
