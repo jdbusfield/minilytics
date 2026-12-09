@@ -1,7 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { classify } from '../src/shared/sources';
-import { AD_RATE, AD_RATE_JOINS, adSourceName, computeAdRates } from '../src/worker/ads';
+import { adRateSql, adSourceName, computeAdRates, type DayViewCount, type RateDay } from '../src/worker/ads';
+import { adSeason } from '../src/worker/adSeason';
+import { pageTypeOf, pageTypeSql } from '../src/shared/pageTypes';
 import { belongsTo, NO_ADS_PROPS, normalizePath, pagePath } from '../src/worker/collect';
 import { verifyStandardWebhook } from '../src/worker/lib/crypto';
 import { bucketLabels, offsetAt, offsetSegments, resolveRange, resolveSlice, startOfDay, tzOffset } from '../src/worker/lib/time';
@@ -145,20 +147,35 @@ describe('Standard Webhooks (Dodo)', () => {
 describe('ad rate SQL', async () => {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE events (site_id TEXT, session_id TEXT, path TEXT, type TEXT, props TEXT);
-    CREATE TABLE sessions (site_id TEXT, id TEXT, source TEXT);
+  db.exec(`CREATE TABLE events (site_id TEXT, session_id TEXT, path TEXT, type TEXT, props TEXT, ts INTEGER);
+    CREATE TABLE sessions (site_id TEXT, id TEXT, source TEXT, duration INTEGER, pageviews INTEGER);
     CREATE TABLE ad_rates (site_id TEXT, path TEXT, rate REAL);
-    INSERT INTO sessions VALUES ('s', 'v', 'Google');
-    INSERT INTO ad_rates VALUES ('s', '*', 1), ('s', '/leagues/fun/1', 3), ('s', 'source:Google', 2);`);
-  const rateOf = (path: string, props: string | null) => {
+    INSERT INTO sessions VALUES ('s', 'v', 'Google', 0, 1), ('s', 'reader', 'Google', 240000, 2), ('s', 'idle', 'Google', 36000000, 1);
+    INSERT INTO ad_rates VALUES ('s', '*', 1), ('s', '/leagues/fun/1', 3), ('s', 'source:Google', 2),
+      ('s', 'type:article', 5), ('s', 'season:2026-11-27', 1.3);`);
+  const DEC_1 = Date.UTC(2026, 11, 1, 20);
+  const rateOf = (path: string, props: string | null, domain = 'fanranked.com', ts = DEC_1, session = 'v') => {
+    const { joins, rate } = adRateSql({ domain }, 0);
     db.exec('DELETE FROM events');
-    db.prepare(`INSERT INTO events VALUES ('s', 'v', ?, 'pageview', ?)`).run(path, props);
-    return (db.prepare(`SELECT ${AD_RATE} AS r FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id ${AD_RATE_JOINS}`).get() as { r: number }).r;
+    db.prepare(`INSERT INTO events VALUES ('s', ?, ?, 'pageview', ?, ?)`).run(session, path, props, ts);
+    return (db.prepare(`SELECT ${rate} AS r FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id ${joins}`).get() as { r: number }).r;
   };
   it('prices a tab by its page and source', () => {
     expect(rateOf('/leagues/fun/1?tab=roster', null)).toBe(6);
     expect(rateOf('/leagues/fun/1', null)).toBe(6);
     expect(rateOf('/other', null)).toBe(2);
+  });
+  it('prices a page with no rate of its own as its kind', () => {
+    expect(rateOf('/blog/published-this-morning', null)).toBe(10);
+    expect(rateOf('/blog/published-this-morning', null, 'example.com')).toBe(2);
+  });
+  it("multiplies by the day's season factor", () => {
+    expect(rateOf('/other', null, 'fanranked.com', Date.UTC(2026, 10, 27, 20))).toBeCloseTo(2.6);
+  });
+  it('counts each minute on the page as another pageview, up to half an hour a visit', () => {
+    // 4 minutes over 2 pages: 2 minutes each.
+    expect(rateOf('/other', null, 'fanranked.com', DEC_1, 'reader')).toBeCloseTo(6);
+    expect(rateOf('/other', null, 'fanranked.com', DEC_1, 'idle')).toBeCloseTo(62);
   });
   it('gives a pageview the site marked ad-free nothing', () => {
     expect(rateOf('/leagues/fun/1?tab=roster', NO_ADS_PROPS)).toBe(0);
@@ -166,22 +183,71 @@ describe('ad rate SQL', async () => {
   });
 });
 
+describe('page types', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  const paths = ['/', '/blog', '/blog/top-10-dynasty-prospects', '/dynasty-rankings', '/rankings/sp', '/rankings/mine',
+    '/football/dynasty-rankings', '/football/compare/a-vs-b', '/trade', '/football/players/sam-roush', '/leagues/fun/2600010',
+    '/connections', '/football', '/pro', '/adp'];
+  it('sorts FanRanked pages into kinds', () => {
+    expect(paths.map((p) => pageTypeOf('www.fanranked.com', p))).toEqual(['home', 'hub', 'article', 'rankings', 'rankings',
+      'other', 'rankings', 'compare', 'tool', 'player', 'league', 'league', 'home', 'other', 'rankings']);
+    expect(pageTypeOf('hdrsiteservices.com', '/blog/x')).toBeNull();
+  });
+  it('agrees with its SQL', () => {
+    const sql = pageTypeSql('fanranked.com', '$p')!;
+    for (const p of paths) expect((db.prepare(`SELECT ${sql} AS t`).get({ p }) as { t: string }).t).toBe(pageTypeOf('fanranked.com', p));
+  });
+});
+
+describe('ad season', () => {
+  it('peaks Black Friday to Cyber Monday and drops on January 1', () => {
+    expect(adSeason('2026-11-27')).toBe(1.3);
+    expect(adSeason('2026-11-30')).toBe(1.3);
+    expect(adSeason('2026-12-01')).toBeLessThan(1);
+    expect(adSeason('2026-12-10')).toBeGreaterThan(0.95);
+    expect(adSeason('2026-12-28')).toBe(0.75);
+    expect(adSeason('2027-01-03')).toBe(0.58);
+  });
+  it('moves smoothly between holidays', () => {
+    let prev = adSeason('2027-01-08');
+    for (let d = Date.UTC(2027, 0, 9); d < Date.UTC(2027, 10, 15); d += 86_400_000) {
+      const day = new Date(d).toISOString().slice(0, 10);
+      const v = adSeason(day);
+      expect(Math.abs(v - prev), day).toBeLessThan(0.09);
+      expect(v).toBeGreaterThan(0.5);
+      prev = v;
+    }
+  });
+});
+
 describe('ad rates', () => {
-  const v = (path: string, n: number, source = 'Google') => ({ path, source, n });
+  const day = (d: string, earnings: number, weight = 1, season = 1): RateDay => ({ day: d, earnings, weight, season });
+  const v = (path: string, n: number, source = 'Google', d = 'd1'): DayViewCount => ({ day: d, path, source, n });
   const views = [v('/a', 1000), v('/b', 1000), v('/rare', 10)];
+  const row = (key: string, earnings: number, d = 'd1') => ({ day: d, key, earnings });
   it('prices the whole site at earnings per human pageview', () => {
-    expect(computeAdRates(2010, views)?.get('*')).toBeCloseTo(1);
+    expect(computeAdRates([day('d1', 2010)], views)?.get('*')).toBeCloseTo(1);
   });
   it('gives busy pages their own rate and pulls quiet pages toward the site rate', () => {
     // The page report adds up to 10% more than the daily total; it's scaled down to match.
-    const rates = computeAdRates(2010, views, { earnings: new Map([['/a', 1650], ['/b', 550], ['/rare', 11]]), views })!;
+    const rates = computeAdRates([day('d1', 2010)], views, { pages: [row('/a', 1650), row('/b', 550), row('/rare', 11)] })!;
     expect(rates.get('/a')!).toBeGreaterThan(1.3);
     expect(rates.get('/b')!).toBeLessThan(0.6);
     expect(rates.get('/rare')!).toBeCloseTo(1, 1);
   });
+  it('pulls a quiet page toward its kind, and prices the kind for pages it has not seen', () => {
+    const typeOf = (p: string) => (p.startsWith('/blog/') ? 'article' : 'tool');
+    const vs = [v('/blog/a', 1000), v('/blog/new', 5), v('/tool', 1000)];
+    const rates = computeAdRates([day('d1', 2005)], vs, { pages: [row('/blog/a', 1500), row('/tool', 500)], typeOf })!;
+    expect(rates.get('type:article')! / rates.get('type:tool')!).toBeGreaterThan(2);
+    // Seen 5 times with nothing reported yet: close to its kind, a little under.
+    expect(rates.get('/blog/new')! / rates.get('type:article')!).toBeGreaterThan(0.85);
+    expect(rates.has('/blog/unseen')).toBe(false);
+  });
   it('prices each traffic source, pooling the ones the network does not name', () => {
     const mixed = [v('/a', 1000, 'Reddit'), v('/a', 1000, 'Direct/None'), v('/a', 50, 'DuckDuckGo')];
-    const rates = computeAdRates(2050, mixed, null, { earnings: new Map([['Reddit', 500], ['Direct/None', 1500], ['', 50]]), views: mixed })!;
+    const rates = computeAdRates([day('d1', 2050)], mixed, { sources: [row('Reddit', 500), row('Direct/None', 1500), row('', 50)] })!;
     const worth = (s: string) => rates.get('*')! * rates.get('source:' + s)!;
     expect(worth('Reddit')).toBeCloseTo(0.55, 1);
     expect(worth('Direct/None')).toBeCloseTo(1.45, 1);
@@ -190,15 +256,22 @@ describe('ad rates', () => {
   });
   it('does not mark a page down again for the visitors its source already explains', () => {
     const mixed = [v('/blog', 1000, 'Reddit'), v('/home', 1000, 'Direct/None')];
-    const rates = computeAdRates(2000, mixed, { earnings: new Map([['/blog', 500], ['/home', 1500]]), views: mixed }, {
-      earnings: new Map([['Reddit', 500], ['Direct/None', 1500]]),
-      views: mixed,
+    const rates = computeAdRates([day('d1', 2000)], mixed, {
+      pages: [row('/blog', 500), row('/home', 1500)],
+      sources: [row('Reddit', 500), row('Direct/None', 1500)],
     })!;
     expect(rates.get('/blog')! / rates.get('*')!).toBeGreaterThan(0.9);
     expect(rates.get('/home')! / rates.get('*')!).toBeLessThan(1.1);
   });
+  it('leans on recent days and takes the season out', () => {
+    const vs = [v('/a', 1000, 'Google', 'old'), v('/a', 1000, 'Google', 'new')];
+    // Old day paid 1 per pageview, new day 2: the newer one counts three times as much.
+    expect(computeAdRates([day('old', 1000, 1), day('new', 2000, 3)], vs)!.get('*')).toBeCloseTo(1.75);
+    // A Black Friday day paid 1.3 per pageview at season 1.3: worth 1 at season 1.
+    expect(computeAdRates([day('new', 1300, 1, 1.3)], [v('/a', 1000, 'Google', 'new')])!.get('*')).toBeCloseTo(1);
+  });
   it('earns nothing without pageviews to price', () => {
-    expect(computeAdRates(500, [], { earnings: new Map([['/a', 500]]), views: [] })).toBeNull();
+    expect(computeAdRates([day('d1', 500)], [], { pages: [row('/a', 500)] })).toBeNull();
   });
   it('matches ad network source labels to Minilytics sources', () => {
     expect(['Google Search', 'Direct', 'Reddit', 'Bing', 'ChatGPT', 'Other', 'Esp'].map(adSourceName)).toEqual([

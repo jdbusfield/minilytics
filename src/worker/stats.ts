@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import type { AppEnv, Site } from './env';
 import { bucketLabels, bucketSql, offsetSegments, resolveRange, resolveSlice, startOfDay, type Offset, type Range } from './lib/time';
-import { AD_RATE, AD_RATE_JOINS } from './ads';
+import { adRateSql } from './ads';
 import { currencyDecimals } from './payments';
 import { ensureVisitorTraits, visitorTraitsTable } from './traits';
 import { sectionMatch } from '../shared/sections';
@@ -195,12 +195,13 @@ interface AdRow {
  */
 function adSql(ctx: Ctx, bucket: string, from: number, to: number) {
   const f = filterSql(ctx);
+  const ad = adRateSql(ctx.site, ctx.offset);
   return {
     sql: `SELECT ${bucket} AS b,
-            SUM(CASE WHEN a.est > 0 THEN ${AD_RATE} * a.earnings / a.est ELSE 0 END) AS ad_actual,
-            SUM(CASE WHEN a.day IS NULL THEN ${AD_RATE} ELSE 0 END) AS ad_est
+            SUM(CASE WHEN a.est > 0 THEN ${ad.rate} * a.earnings / a.est ELSE 0 END) AS ad_actual,
+            SUM(CASE WHEN a.day IS NULL THEN ${ad.rate} ELSE 0 END) AS ad_est
           FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id
-          ${AD_RATE_JOINS}
+          ${ad.joins}
           LEFT JOIN ad_days a ON a.site_id = e.site_id AND a.day = ${bucketSql('e.ts', 'day', ctx.offset)}
           WHERE e.site_id = ? AND e.type = 'pageview' AND e.ts >= ? AND e.ts < ? AND s.human = 1${f.sql}
           GROUP BY b`,
