@@ -625,7 +625,8 @@ export async function funnel(ctx: Ctx, steps: FunnelStep[], split: FunnelSplit =
   const rows = (
     await ctx.db
       .prepare(
-        `SELECT e.visitor_id AS v, e.ts, e.type, e.name, e.path, e.props, s.source, s.entry_page
+        `SELECT e.visitor_id AS v, e.ts, e.type, e.name, e.path, e.props, s.source, s.entry_page,
+                s.utm_campaign, s.utm_content, s.utm_term
          FROM events e JOIN sessions s ON s.site_id = e.site_id AND s.id = e.session_id
          WHERE e.site_id = ? AND e.ts >= ? AND e.ts < ? AND (${conds.join(' OR ')})${f.sql}
          ORDER BY e.ts LIMIT 100000`,

@@ -146,8 +146,11 @@ function Funnels() {
         </select>
         <select className="input w-auto py-1.5" value={split} onChange={(e) => setSplit(e.target.value)} title="Compare groups of visitors through this funnel">
           <option value="">No split</option>
-          <option value="source">Split by source</option>
-          <option value="entry_page">Split by landing page</option>
+          {Object.entries(VISIT_SPLIT_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              Split by {label.toLowerCase()}
+            </option>
+          ))}
           {(result?.splitKeys ?? []).map((k) => (
             <option key={k} value={`prop:${k}`}>
               Split by {propLabel(k).toLowerCase()}
@@ -201,6 +204,14 @@ function Funnels() {
   );
 }
 
+const VISIT_SPLIT_LABELS: Record<string, string> = {
+  source: 'Source',
+  entry_page: 'Landing page',
+  utm_campaign: 'Campaign',
+  utm_content: 'Ad',
+  utm_term: 'Keyword',
+};
+
 interface FunnelResult {
   steps: (FunnelDef['steps'][0] & { visitors: number })[];
   groups: { label: string; counts: number[] }[];
@@ -214,7 +225,7 @@ function FunnelGroups({ result, split }: { result: FunnelResult; split: string }
   const { steps, groups } = result;
   // Split by a goal's detail, the rows only start at that goal: people before it have no group yet.
   const startAt = split.startsWith('prop:') ? Math.max(0, steps.findIndex((s) => s.type === 'goal')) : 0;
-  const head = split === 'source' ? 'Source' : split === 'entry_page' ? 'Landing page' : propLabel(split.slice(5));
+  const head = VISIT_SPLIT_LABELS[split] ?? propLabel(split.slice(5));
   if (!groups.length) return <p className="mt-6 text-center text-sm text-stone-400">Nobody to split in this period.</p>;
   return (
     <div className="mt-6 overflow-x-auto">

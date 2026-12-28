@@ -121,6 +121,18 @@ describe('funnelProgress', () => {
     ]);
   });
 
+  it('splits by the ad of the visit it started in, and names the visits with none', () => {
+    const ads = [
+      ev({ v: 'a', ts: 1, utm_content: 'K2' }),
+      ev({ v: 'a', ts: 2, type: 'goal', name: 'go_pro_click' }),
+      ev({ v: 'b', ts: 1 }),
+    ];
+    expect(funnelProgress(ads, steps, 'utm_content').groups).toEqual([
+      { label: '(no ad)', counts: [1, 0, 0] },
+      { label: 'K2', counts: [1, 1, 0] },
+    ]);
+  });
+
   it('splits by a prop of the first goal step and offers its keys', () => {
     const r = funnelProgress(events, steps, 'prop:placement');
     expect(r.splitKeys).toEqual(['placement']);
