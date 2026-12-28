@@ -128,8 +128,8 @@ describe('funnelProgress', () => {
       ev({ v: 'b', ts: 1 }),
     ];
     expect(funnelProgress(ads, steps, 'utm_content').groups).toEqual([
-      { label: 'K2', counts: [1, 1, 0] },
       { label: '(no ad)', counts: [1, 0, 0] },
+      { label: 'K2', counts: [1, 1, 0] },
     ]);
   });
 
