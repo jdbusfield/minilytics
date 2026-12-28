@@ -151,10 +151,24 @@ export interface FunnelEvent {
   props: string | null;
   source: string | null;
   entry_page: string | null;
+  utm_campaign?: string | null;
+  utm_content?: string | null;
+  utm_term?: string | null;
 }
 
-/** "source", "entry_page", or "prop:<key>" (read from the first goal step's event). */
-export type FunnelSplit = '' | 'source' | 'entry_page' | `prop:${string}`;
+/** What a funnel can be split by from the visit its first step happened in (utm_content is the ad). */
+export const VISIT_SPLITS = ['source', 'entry_page', 'utm_campaign', 'utm_content', 'utm_term'] as const;
+export type VisitSplit = (typeof VISIT_SPLITS)[number];
+/** One of VISIT_SPLITS, or "prop:<key>" (read from the first goal step's event). */
+export type FunnelSplit = '' | VisitSplit | `prop:${string}`;
+
+export const isFunnelSplit = (s: string): s is FunnelSplit =>
+  s === '' || (VISIT_SPLITS as readonly string[]).includes(s) || /^prop:[\w.-]{1,64}$/.test(s);
+
+/** The group of someone whose first step carries nothing to split by. */
+const NOTHING: Record<VisitSplit, string> = {
+  source: 'Direct/None', entry_page: '(unknown)', utm_campaign: '(no campaign)', utm_content: '(no ad)', utm_term: '(no keyword)',
+};
 
 export const goalNames = (value: string) =>
   value
@@ -201,7 +215,7 @@ export function funnelProgress(events: FunnelEvent[], steps: FunnelStep[], split
     if (split.startsWith('prop:')) {
       if (at === propStep) group.set(e.v, parseProps(e.props)[split.slice(5)] ?? '(not set)');
     } else if (at === 0) {
-      group.set(e.v, (split === 'source' ? e.source ?? 'Direct/None' : e.entry_page) ?? '(unknown)');
+      group.set(e.v, e[split as VisitSplit] || NOTHING[split as VisitSplit]);
     }
   }
 
